@@ -7,11 +7,36 @@ Anki add-on to create flash cards
 ```sh
 pyenv install 3.13
 
-# Make sure DYLIB_PATH and VENV_PATH arguements
-# Match your local setup
 make install
 
 ```
+
+### upgrading-dependencies
+
+The development dependencies target Anki **26.09.3**, Python **3.13**, and
+Qt **6.11.2**. Check Anki -> About Anki before changing the target. The
+`aqt[qt]` pin in `requirements/requirements-dev.in` matches Anki and its Qt
+dependencies; Anki supplies these packages when the add-on runs.
+
+Edit direct dependency versions in `requirements/requirements-*.in`, then
+regenerate the pinned `.txt` files with `make install`. This command upgrades
+dependencies within those constraints and **deletes and recreates** the
+`lexicon3.13` pyenv environment.
+
+To upgrade an existing environment without recreating it:
+
+```sh
+pyenv activate lexicon3.13
+python -m pip install --upgrade pip pip-tools setuptools
+pip-compile --upgrade requirements/requirements-prod.in
+pip-compile --upgrade requirements/requirements-dev.in
+python -m pip install -r requirements/requirements-dev.txt
+python -m pip check
+make test
+```
+
+Review both generated files. Only production dependencies are bundled into the
+add-on. After testing, run `make deploy` and restart Anki to check the add-on.
 
 
 ### anki-debugging
