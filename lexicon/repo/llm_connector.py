@@ -1,3 +1,10 @@
+import base64
+import tempfile
+import time
+import wave
+
+from websocket import create_connection
+
 import json
 import logging
 import os
@@ -10,7 +17,6 @@ from lexicon.entities.lexicon_constants import (
     LLM_SYSTEM_PROMPT,
     OPENAI_AUDIO_API_URL,
     OPENAI_AUDIO_MODEL,
-    OPENAI_AUDIO_SPEED,
     OPENAI_AUDIO_VOICE,
     OPENAI_API_URL,
     OPENAI_LLM_MODEL,
@@ -19,59 +25,75 @@ from lexicon.entities.lexicon_constants import (
 from lexicon.entities.lexicon_entity_model import AppConfig, JapaneseVocabRequest, AudioConfig
 
 
-def _audio_request_to_file(
-    app_config: AppConfig,
-    audio_config: AudioConfig,
-    audio_request: Request,
-    japanese_vocab_request: JapaneseVocabRequest,
-) -> None:
-    """Orchestrates api call and writes to a file
+def _audio_input(request: JapaneseVocabRequest) -> str:
+    text = (request.hiragana_text or request.vocab_to_create or "").strip()
+    if not text:
+        raise ValueError("Audio generation requires Japanese text")
+    return text
 
 
-    """
-    path_to_audio_file = os.path.join(
-        audio_config.full_directory_path_to_write_file,
-        audio_config.file_name
+def _generate_audio(app_config: AppConfig, text: str) -> bytes:
+    """Collect one complete Realtime response as mono 24 kHz PCM16."""
+    deadline = time.monotonic() + 60
+    connection = create_connection(
+        f"{OPENAI_AUDIO_API_URL}?model={OPENAI_AUDIO_MODEL}",
+        header={"Authorization": f"Bearer {app_config.llm_api_key}"},
+        timeout=30,
     )
+    chunks = []
     try:
-        '''
-        openai contract for audio endpoint:
-        https://platform.openai.com/docs/api-reference/audio/create
-        '''
-        with urlopen(audio_request) as audio_response:
-            logging.info(f"_audio_request_to_file - audio_response recieved")
-            with open(
-                path_to_audio_file, "wb"
-            ) as audio_file:
-                audio_file.write(audio_response.read())
-                logging.info(f"_audio_request_to_file - audio_file written to {path_to_audio_file}")
-    except HTTPError as e:
-        error_body = e.read().decode("utf-8", errors="replace")
-        logging.error(
-            "OpenAI audio API error status=%s reason=%s body=%s",
-            e.code,
-            e.reason,
-            error_body,
-        )
-        raise e
+        connection.send(json.dumps({
+            "type": "session.update",
+            "session": {
+                "type": "realtime",
+                "output_modalities": ["audio"],
+                "instructions": LLM_AUDIO_PROMPT,
+                "audio": {
+                    "input": {"turn_detection": None},
+                    "output": {
+                        "format": {"type": "audio/pcm", "rate": 24000},
+                        "voice": OPENAI_AUDIO_VOICE,
+                    },
+                },
+            },
+        }))
+        started = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Audio generation timed out")
+            connection.settimeout(min(30, remaining))
+            raw = connection.recv()
+            if not raw:
+                raise RuntimeError("Audio connection closed before completion")
+            event = json.loads(raw)
+            event_type = event.get("type")
+            if event_type == "error":
+                code = event.get("error", {}).get("code", "unknown")
+                raise RuntimeError(f"OpenAI Realtime audio error: {code}")
+            if event_type == "session.updated" and not started:
+                started = True
+                connection.send(json.dumps({
+                    "type": "conversation.item.create",
+                    "item": {
+                        "type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": text}],
+                    },
+                }))
+                connection.send(json.dumps({"type": "response.create"}))
+            elif event_type == "response.output_audio.delta":
+                chunks.append(base64.b64decode(event["delta"], validate=True))
+            elif event_type == "response.done":
+                status = event.get("response", {}).get("status")
+                if status != "completed":
+                    raise RuntimeError(f"Audio generation did not complete: {status}")
+                pcm = b"".join(chunks)
+                if not pcm or len(pcm) % 2:
+                    raise RuntimeError("Audio response contained no valid PCM16 audio")
+                return pcm
+    finally:
+        connection.close()
 
-def _encoded_audio_post_data(
-    japanese_vocab_request: JapaneseVocabRequest,
-) -> bytes:
-    """Post body for speech endpoint"""
-    audio_input = (
-        japanese_vocab_request.hiragana_text
-        or japanese_vocab_request.vocab_to_create
-        or ""
-    )
-
-    return json.dumps({
-        "input": audio_input,
-        "instructions": LLM_AUDIO_PROMPT,
-        "model": OPENAI_AUDIO_MODEL,
-        "voice": OPENAI_AUDIO_VOICE,
-        "speed": OPENAI_AUDIO_SPEED,
-    }).encode()
 
 def _encoded_openapi_post_data(
     system_prompt: str,
@@ -165,40 +187,24 @@ def write_audio_to_file(
     app_config: AppConfig,
     audio_config: AudioConfig,
     japanese_vocab_request: JapaneseVocabRequest,
-    ) -> None:
-    """Loads the audio for japanese_vocab_request.vocab_to_create
-    into the location specified by audio_config
-    from the openai api
-    """
-    logging.info(f"write_audio_to_file - start forming api call")
-
-    audio_request = Request(
-        OPENAI_AUDIO_API_URL,
-        data=_encoded_audio_post_data(
-            japanese_vocab_request=japanese_vocab_request
-        ),
-        headers=_openai_api_request_headers(app_config),
-        method="POST"
+) -> None:
+    """Generate speech and atomically save a WAV file for Anki playback."""
+    path = os.path.join(
+        audio_config.full_directory_path_to_write_file, audio_config.file_name
     )
-
-    _audio_request_to_file(
-        app_config=app_config,
-        audio_config=audio_config,
-        audio_request=audio_request,
-        japanese_vocab_request=japanese_vocab_request
-    )
-
-
-if __name__ == "__main__":
-    write_audio_to_file(
-        AppConfig(
-            llm_api_key=os.getenv("anki_openai_key")
-        ),
-        AudioConfig(
-            file_name="manual_speech_test.mp3",
-            full_directory_path_to_write_file="."
-        ),
-        JapaneseVocabRequest(
-            vocab_to_create="愚痴る"
-        )
-    )
+    if not path.lower().endswith(".wav"):
+        raise ValueError("Realtime audio must be saved with a .wav extension")
+    pcm = _generate_audio(app_config, _audio_input(japanese_vocab_request))
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), suffix=".wav", delete=False) as temp:
+            temporary_path = temp.name
+        with wave.open(temporary_path, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(24000)
+            output.writeframes(pcm)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path and os.path.exists(temporary_path):
+            os.unlink(temporary_path)

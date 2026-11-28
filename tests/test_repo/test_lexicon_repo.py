@@ -10,14 +10,14 @@ from lexicon.entities.lexicon_entity_model import AppConfig, FlashCard, Japanese
 
 class TestLexiconRepo(unittest.TestCase):
 
-    @patch("lexicon.repo.lexicon_repo.FlashCardRepo.make_mp3_for_anki")
+    @patch("lexicon.repo.lexicon_repo.FlashCardRepo.make_audio_for_anki")
     @patch("lexicon.repo.lexicon_repo.FlashCardRepo.retrieve_app_config")
     @patch("lexicon.repo.lexicon_repo.mw")
     def test_create_audio_vocab_card(
         self,
         main_window_mock: MagicMock,
         retrieve_app_config_mock: MagicMock,
-        make_mp3_for_anki_mock: MagicMock
+        make_audio_for_anki_mock: MagicMock
     ):
         """Anki Note created"""
         from fixtures.lexicon_fixtures import mock_japanese_vocab_request
@@ -44,7 +44,7 @@ class TestLexiconRepo(unittest.TestCase):
 
 
         retrieve_app_config_mock.assert_not_called()
-        make_mp3_for_anki_mock.assert_called_once()
+        make_audio_for_anki_mock.assert_called_once()
         main_window_mock.col.models.by_name.assert_called_once()
         main_window_mock.col.decks.by_name.assert_called_once()
         main_window_mock.col.new_note.assert_called_once()
@@ -71,12 +71,12 @@ class TestLexiconRepo(unittest.TestCase):
             FlashCard
         )
 
-    @patch("lexicon.repo.lexicon_repo.FlashCardRepo.make_mp3_for_anki")
+    @patch("lexicon.repo.lexicon_repo.FlashCardRepo.make_audio_for_anki")
     @patch("lexicon.repo.lexicon_repo.mw")
     def test_create_reading_vocab_card(
         self,
         main_window_mock: MagicMock,
-        make_mp3_for_anki_mock: MagicMock
+        make_audio_for_anki_mock: MagicMock
     ):
         """Anki reading Note created"""
         from fixtures.lexicon_fixtures import mock_japanese_vocab_request
@@ -199,31 +199,31 @@ class TestLexiconRepo(unittest.TestCase):
     @patch("lexicon.repo.lexicon_repo.write_audio_to_file")
     @patch("lexicon.repo.lexicon_repo.tempfile")
     @patch("lexicon.repo.lexicon_repo.mw")
-    def test_make_mp3_for_anki(
+    def test_make_audio_for_anki(
         self,
         main_window_mock: MagicMock,
         tempfile_mock: MagicMock,
         write_audio_to_file_mock: MagicMock
         ):
         """
-            GIVEN - Invocation of FlashCardRepo.make_mp3_for_anki
+            GIVEN - Invocation of FlashCardRepo.make_audio_for_anki
             WHEN - write_audio_to_file is called
-            THEN - The mp3 file is added to Anki's media collection
+            THEN - The wav file is added to Anki's media collection
         """
         from fixtures.lexicon_fixtures import mock_app_config
         from fixtures.lexicon_fixtures import mock_japanese_vocab_request
         from lexicon.repo.lexicon_repo import FlashCardRepo
 
-        mock_mp3_path = "temporary/os/dir/駆逐.mp3"
+        mock_wav_path = "temporary/os/dir/駆逐.wav"
         tempfile_mock.gettempdir.return_value = "temporary/os/dir"
-        main_window_mock.col.media.add_file.return_value = mock_mp3_path
+        main_window_mock.col.media.add_file.return_value = mock_wav_path
 
         self.assertEqual(
-            FlashCardRepo.make_mp3_for_anki(
+            FlashCardRepo.make_audio_for_anki(
                 mock_app_config(),
                 mock_japanese_vocab_request()
             ),
-            mock_mp3_path
+            mock_wav_path
         )
 
         write_audio_to_file_mock.assert_called_once()

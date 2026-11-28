@@ -26,7 +26,7 @@ class LearnJapaneseWordInterface(ABC):
         pass
 
     @abstractmethod
-    def make_mp3_for_anki(
+    def make_audio_for_anki(
         self,
         app_config: AppConfig,
         vocab_request: JapaneseVocabRequest

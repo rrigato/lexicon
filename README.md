@@ -73,3 +73,11 @@ make install \
 DYLIB_PATH=/Applications/Anki.app/Contents/MacOS/libankihelper.dylib \
 VENV_PATH=~/.pyenv/versions/lexicon3.13/lib/python3.13/site-packages/_aqt/data/lib/
 ```
+
+### Audio generation
+
+Pronunciation clips use OpenAI `gpt-realtime-2.1-mini` through the Realtime
+WebSocket API, with the `ash` voice and a brisk conversational Japanese prompt.
+New clips are saved as mono 24 kHz WAV files; existing MP3 media still plays.
+The configured OpenAI API key needs access to this model. Restart Anki after
+`make deploy` to load the new add-on and its bundled WebSocket dependency.

@@ -5,11 +5,10 @@ from unittest.mock import MagicMock, patch, mock_open
 from lexicon.entities.lexicon_constants import (
     LLM_AUDIO_PROMPT,
     OPENAI_LLM_MODEL,
-    OPENAI_AUDIO_SPEED,
     OPENAI_AUDIO_VOICE,
 )
 from lexicon.entities.lexicon_entity_model import AudioConfig, JapaneseVocabRequest
-from lexicon.repo.llm_connector import _encoded_audio_post_data, automatically_generate_definition, write_audio_to_file
+from lexicon.repo.llm_connector import _audio_input, _generate_audio, automatically_generate_definition, write_audio_to_file
 from fixtures.lexicon_fixtures import mock_app_config, mock_japanese_vocab_request
 
 class TestLlmConnector(unittest.TestCase):
@@ -67,104 +66,64 @@ class TestLlmConnector(unittest.TestCase):
         self.assertIsNotNone(api_definition.word_definition)
 
 
-    def test_encoded_audio_post_data_uses_hiragana_as_spoken_input(self):
-        """
-        GIVEN -
-        - a populated JapaneseVocabRequest object
-        WHEN -
-            _encoded_audio_post_data is called
-        THEN -
-            the audio payload uses the hiragana reading directly
-            as the pronunciation target
-        """
-        payload = json.loads(
-            _encoded_audio_post_data(
-                mock_japanese_vocab_request()
-            ).decode("utf-8")
-        )
+    def test_reading_precedence_and_empty_input(self):
+        self.assertEqual(_audio_input(mock_japanese_vocab_request()), "れい")
+        self.assertEqual(_audio_input(JapaneseVocabRequest(vocab_to_create="ありがとう")), "ありがとう")
+        with self.assertRaises(ValueError):
+            _audio_input(JapaneseVocabRequest())
 
-        self.assertEqual(payload["input"], "れい")
-        self.assertEqual(payload["instructions"], LLM_AUDIO_PROMPT)
-        self.assertEqual(payload["voice"], OPENAI_AUDIO_VOICE)
-        self.assertEqual(payload["speed"], OPENAI_AUDIO_SPEED)
+    @patch("lexicon.repo.llm_connector.create_connection")
+    def test_realtime_audio_and_wav(self, connect):
+        import base64
+        import tempfile
+        import wave
+        from pathlib import Path
+        pcm = b"\x01\x00" * 240
+        connection = connect.return_value
+        connection.recv.side_effect = [json.dumps(event) for event in [
+            {"type": "session.created"},
+            {"type": "session.updated"},
+            {"type": "response.output_audio.delta", "delta": base64.b64encode(pcm[:200]).decode()},
+            {"type": "response.output_audio.delta", "delta": base64.b64encode(pcm[200:]).decode()},
+            {"type": "response.done", "response": {"status": "completed"}},
+        ]]
+        with tempfile.TemporaryDirectory() as directory:
+            write_audio_to_file(mock_app_config(), AudioConfig(file_name="test.wav", full_directory_path_to_write_file=directory), mock_japanese_vocab_request())
+            with wave.open(str(Path(directory) / "test.wav"), "rb") as audio:
+                self.assertEqual(audio.getframerate(), 24000)
+                self.assertEqual(audio.getnchannels(), 1)
+                self.assertEqual(audio.getsampwidth(), 2)
+                self.assertEqual(audio.readframes(240), pcm)
+        events = [json.loads(call.args[0]) for call in connection.send.call_args_list]
+        self.assertEqual(events[0]["session"]["audio"]["output"]["voice"], OPENAI_AUDIO_VOICE)
+        self.assertEqual(events[1]["item"]["content"][0]["text"], "れい")
+        self.assertEqual(events[2]["type"], "response.create")
+        connection.close.assert_called_once()
 
-    def test_encoded_audio_post_data_prefers_hiragana_over_vocab(self):
-        """
-        GIVEN -
-        - a JapaneseVocabRequest with kanji surface form and hiragana reading
-        WHEN -
-            _encoded_audio_post_data is called
-        THEN -
-            the request payload prefers the full hiragana reading
-            when it is available
-        """
-        payload = json.loads(
-            _encoded_audio_post_data(
-                JapaneseVocabRequest(
-                    vocab_to_create="輪廻",
-                    hiragana_text="りんね",
-                    word_definition="cycle of rebirth"
-                )
-            ).decode("utf-8")
-        )
+    @patch("lexicon.repo.llm_connector.create_connection")
+    def test_failed_or_empty_responses_do_not_overwrite_audio(self, connect):
+        import tempfile
+        from pathlib import Path
+        failures = [
+            {"type": "error", "error": {"code": "invalid_request"}},
+            {"type": "response.done", "response": {"status": "failed"}},
+            {"type": "response.done", "response": {"status": "completed"}},
+        ]
+        for event in failures:
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "test.wav"
+                path.write_bytes(b"existing")
+                connect.return_value.recv.side_effect = [json.dumps(event)]
+                with self.assertRaises(RuntimeError):
+                    write_audio_to_file(mock_app_config(), AudioConfig(file_name="test.wav", full_directory_path_to_write_file=directory), mock_japanese_vocab_request())
+                self.assertEqual(path.read_bytes(), b"existing")
+                connect.return_value.close.assert_called()
 
-        self.assertEqual(payload["input"], "りんね")
-
-    def test_encoded_audio_post_data_falls_back_to_original_text(self):
-        """
-        GIVEN -
-        - a JapaneseVocabRequest without hiragana guidance
-        WHEN -
-            _encoded_audio_post_data is called
-        THEN -
-            the request payload falls back to the original text
-        """
-        payload = json.loads(
-            _encoded_audio_post_data(
-                JapaneseVocabRequest(
-                    vocab_to_create="ありがとう",
-                    word_definition="thank you"
-                )
-            ).decode("utf-8")
-        )
-
-        self.assertEqual(payload["input"], "ありがとう")
-
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("lexicon.repo.llm_connector.urlopen")
-    def test_write_audio_to_file(
-        self,
-        urlopen_mock: MagicMock,
-        open_mock: MagicMock
-    ):
-        """
-        GIVEN -
-            a app_config object
-            a JapaneseVocabRequest object
-            a AudioConfig object
-        WHEN -
-            write_audio_to_file is called
-        THEN -
-            an api is called to generate audio
-            a file with the audio is written to the file system
-        """
-        urlopen_mock.__enter__.return_value.read.return_value = b"audio"
-
-
-        write_audio_to_file(
-            mock_app_config(),
-            AudioConfig(
-                file_name="mock_file.mp3",
-                full_directory_path_to_write_file="mock/directory"
-            ),
-            mock_japanese_vocab_request()
-        )
-
-        args, _kwargs = urlopen_mock.call_args
-        payload = json.loads(args[0].data.decode("utf-8"))
-
-        self.assertEqual(payload["input"], "れい")
-        self.assertEqual(payload["instructions"], LLM_AUDIO_PROMPT)
-        self.assertEqual(payload["voice"], OPENAI_AUDIO_VOICE)
-        self.assertEqual(payload["speed"], OPENAI_AUDIO_SPEED)
-        open_mock.assert_called_once()
+    @patch("lexicon.repo.llm_connector.create_connection")
+    def test_timeout_and_disconnect_close_connection(self, connect):
+        for failure in [TimeoutError("timeout"), ""]:
+            with self.subTest(failure=failure):
+                connect.return_value.recv.side_effect = [failure]
+                with self.assertRaises((TimeoutError, RuntimeError)):
+                    _generate_audio(mock_app_config(), "れい")
+                connect.return_value.close.assert_called()
