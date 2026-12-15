@@ -1,12 +1,7 @@
-LLM_AUDIO_PROMPT =(
-    "Speak only the Japanese word. "
-    "Use the provided text as the exact pronunciation target. "
-    "Pronounce it naturally, as a native Japanese speaker would say it in everyday conversation. "
-    "Say the whole word as one smooth utterance with no pauses or gaps between syllables, morae, or characters. "
-    "Do not separate, spell out, or over-enunciate the sounds. "
-    "Say the word at a natural conversational speed while still sounding clear and natural. "
-    "Use normal Japanese pitch accent and rhythm. "
-    "Do not spell it out, explain it, translate it, or add any extra words."
+LLM_AUDIO_PROMPT = (
+    "Use an everyday male speaking voice in standard Japanese. "
+    "Say just the given word once, with the relaxed rhythm and pitch accent "
+    "you would use in a quick reply to a friend."
 )
 LLM_MODEL_TEMPERATURE = 0
 
@@ -23,8 +18,8 @@ LLM_SYSTEM_PROMPT = (
 
 NOTE_FIELD_OFFSET = -1
 OPENAI_AUDIO_MODEL = "gpt-4o-mini-tts"
-OPENAI_AUDIO_VOICE = "ash"
-OPENAI_AUDIO_SPEED = 1.2
+OPENAI_AUDIO_VOICE = "echo"
+OPENAI_AUDIO_SPEED = 1.0
 OPENAI_AUDIO_API_URL = "https://api.openai.com/v1/audio/speech"
 OPENAI_API_URL = "https://api.openai.com/v1/responses"
 OPENAI_LLM_MODEL = "gpt-5.4-mini"
